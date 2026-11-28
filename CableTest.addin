@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>CableTest</Name>
+    <Assembly>C:\Users\nikita\source\repos\CableTest\bin\Debug\CableTest.dll</Assembly>
+    <AddInId>9F9F0793-4338-4D22-902D-84464C5274F9</AddInId>
+    <FullClassName>RevitConnectionDiagnostic.RibbonApplication</FullClassName>
+    <VendorId>CTST</VendorId>
+    <VendorDescription>CableTest network relations exporter</VendorDescription>
+  </AddIn>
+</RevitAddIns>
