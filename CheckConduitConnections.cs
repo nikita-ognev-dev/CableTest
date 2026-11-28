@@ -43,7 +43,8 @@ namespace RevitConnectionDiagnostic
                 .ToList();
 
             ConnectionScanResult scan = PhysicalConnectionScanner.Scan(assigned);
-            string jsonPath = Path.Combine(Path.GetTempPath(), "Revit_Connection_Check.json");
+            string timestamp = DateTime.Now.ToString("dd.MM.yyyy_HH.mm", System.Globalization.CultureInfo.InvariantCulture);
+            string jsonPath = Path.Combine(Path.GetTempPath(), "Revit_Connection_Check_" + timestamp + ".json");
             object json = JsonExport.Build(panel, panelMark, assigned, scan, warnings);
             var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
             File.WriteAllText(jsonPath, serializer.Serialize(json), new UTF8Encoding(false));

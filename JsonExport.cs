@@ -19,6 +19,7 @@ namespace RevitConnectionDiagnostic
                 { "logicalConnections", BuildLogicalConnections(scan.Visited) }, { "warnings", warnings },
                 { "loads", elements.Where(e => (string)e["role"] == "load").ToList() },
                 { "cableSegments", elements.Where(e => (string)e["role"] == "route" || (string)e["role"] == "fitting").ToList() },
+                { "specification", BuildSpecification(elements) },
                 { "unconnectedConnectors", scan.Unconnected }
             };
         }
@@ -27,6 +28,8 @@ namespace RevitConnectionDiagnostic
         {
             FamilyInstance fi = e as FamilyInstance;
             string family = fi != null && fi.Symbol != null ? fi.Symbol.Family.Name : e.Name;
+            ElementType elementType = e.Document.GetElement(e.GetTypeId()) as ElementType;
+            string typeName = fi != null && fi.Symbol != null ? fi.Symbol.Name : (elementType == null ? "" : elementType.Name);
             string category = e.Category == null ? "" : e.Category.Name;
             bool light = e.Category != null && e.Category.Id.IntegerValue == (int)BuiltInCategory.OST_LightingFixtures;
             bool socket = family.IndexOf("Розетка", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -34,15 +37,30 @@ namespace RevitConnectionDiagnostic
             var data = new Dictionary<string, object>
             {
                 { "id", e.Id.IntegerValue.ToString() }, { "uniqueId", e.UniqueId }, { "category", category },
-                { "family", family }, { "type", fi != null && fi.Symbol != null ? fi.Symbol.Name : "" }, { "role", role },
+                { "family", family }, { "type", typeName }, { "role", role },
                 { "mark", Param(e, "Марка") }, { "panel", Param(e, "Щит") },
                 { "manufacturer", FirstParam(e, "Производитель", "Изготовитель") },
                 { "article", Param(e, "Артикул") }, { "name", Param(e, "Наименование") },
                 { "physicalAddressArea", Param(e, "область") }, { "physicalAddressLine", Param(e, "линия") }, { "physicalAddressDevice", Param(e, "устройство") },
                 { "groupAddress1", Param(e, "Групповой адрес канала 1") }, { "groupAddress2", Param(e, "Групповой адрес канала 2") },
+                { "groupAddress3", Param(e, "Групповой адрес канала 3") }, { "groupAddress4", Param(e, "Групповой адрес канала 4") },
                 { "dpt1", Param(e, "DPT канала 1") }, { "dpt2", Param(e, "DPT канала 2") },
+                { "dpt3", Param(e, "DPT канала 3") }, { "dpt4", Param(e, "DPT канала 4") },
                 { "function1", Param(e, "Функция канала 1") }, { "function2", Param(e, "Функция канала 2") }
             };
+            data["function3"] = Param(e, "Функция канала 3");
+            data["function4"] = Param(e, "Функция канала 4");
+            for (int channel = 1; channel <= 4; channel++)
+                data["targetId" + channel] = Param(e, "ID цели канала " + channel);
+            if (role == "route")
+            {
+                double? lengthMeters = GetLengthMeters(e);
+                data["length"] = lengthMeters.HasValue ? (object)Math.Round(lengthMeters.Value, 3) : null;
+                data["lengthUnit"] = "м";
+                data["lengthDetermination"] = lengthMeters.HasValue
+                    ? "Геометрическая длина элемента MEPCurve, переведённая из внутренних единиц Revit"
+                    : "Не удалось определить: у элемента нет LocationCurve";
+            }
             if (role == "load" && fi != null)
             {
                 try
@@ -54,6 +72,47 @@ namespace RevitConnectionDiagnostic
                 catch { data["room"] = null; }
             }
             return data;
+        }
+
+        private static double? GetLengthMeters(Element element)
+        {
+            LocationCurve location = element.Location as LocationCurve;
+            if (location == null || location.Curve == null) return null;
+            return UnitUtils.ConvertFromInternalUnits(location.Curve.Length, UnitTypeId.Meters);
+        }
+
+        private static List<Dictionary<string, object>> BuildSpecification(List<Dictionary<string, object>> elements)
+        {
+            return elements
+                .Where(e => (string)e["role"] != "route")
+                .GroupBy(e => String.Join("|", (string)e["role"], (string)e["family"], (string)e["type"], (string)e["article"], (string)e["manufacturer"]))
+                .Select(group =>
+                {
+                    Dictionary<string, object> first = group.First();
+                    return new Dictionary<string, object>
+                    {
+                        { "role", first["role"] }, { "family", first["family"] }, { "type", first["type"] },
+                        { "article", first["article"] }, { "manufacturer", first["manufacturer"] },
+                        { "quantity", group.Count() }, { "unit", "шт" },
+                        { "quantityDetermination", "Количество экземпляров в модели" }
+                    };
+                })
+                .Concat(elements.Where(e => (string)e["role"] == "route")
+                    .GroupBy(e => String.Join("|", (string)e["family"], (string)e["type"], (string)e["article"], (string)e["manufacturer"]))
+                    .Select(group =>
+                    {
+                        Dictionary<string, object> first = group.First();
+                        double total = group.Where(e => e["length"] != null).Sum(e => Convert.ToDouble(e["length"], System.Globalization.CultureInfo.InvariantCulture));
+                        return new Dictionary<string, object>
+                        {
+                            { "role", "route" }, { "family", first["family"] }, { "type", first["type"] },
+                            { "article", first["article"] }, { "manufacturer", first["manufacturer"] },
+                            { "quantity", Math.Round(total, 3) }, { "unit", "м" },
+                            { "quantityDetermination", "Сумма геометрических длин участков трассы в модели" },
+                            { "segmentCount", group.Count() }
+                        };
+                    }))
+                .ToList();
         }
 
         private static string FirstParam(Element e, params string[] names)
@@ -86,8 +145,8 @@ namespace RevitConnectionDiagnostic
             Element psu = elements.FirstOrDefault(e => Family(e).IndexOf("Источник питания", StringComparison.OrdinalIgnoreCase) >= 0);
             AddMany(result, protectLight, lights, "защищает линию освещения");
             AddMany(result, protectSocket, sockets, "защищает линию розеток");
-            AddChannels(result, gira, lights, "выход Gira управляет светильником");
-            AddChannels(result, input, switches, "вход ITR102 связан с выключателем");
+            AddChannels(result, gira, lights, "выход Gira управляет светильником", true);
+            AddChannels(result, input, switches, "вход ITR102 связан с выключателем", false);
             AddMany(result, psu, elements.Where(e => e == gira || e == input).ToList(), "питает шину KNX");
             return result;
         }
@@ -95,10 +154,29 @@ namespace RevitConnectionDiagnostic
         private static void AddMany(List<Dictionary<string, object>> list, Element source, IEnumerable<Element> targets, string relation)
         { if (source != null) foreach (Element target in targets) AddLink(list, source, target, relation, null); }
 
-        private static void AddChannels(List<Dictionary<string, object>> list, Element source, List<Element> targets, string relation)
+        private static void AddChannels(List<Dictionary<string, object>> list, Element source, List<Element> targets, string relation, bool useTargets)
         {
             if (source == null) return;
-            for (int i = 0; i < targets.Count && i < 2; i++) AddLink(list, source, targets[i], relation, (i + 1).ToString());
+            bool hasExplicitTargets = useTargets && Enumerable.Range(1, 4)
+                .Any(channel => !String.IsNullOrWhiteSpace(Param(source, "ID цели канала " + channel)));
+            if (hasExplicitTargets)
+            {
+                for (int channel = 1; channel <= 4; channel++)
+                {
+                    string targetId = Param(source, "ID цели канала " + channel);
+                    if (String.IsNullOrWhiteSpace(targetId)) continue;
+                    Element target = targets.FirstOrDefault(e =>
+                        String.Equals(e.Id.IntegerValue.ToString(), targetId.Trim(), StringComparison.OrdinalIgnoreCase)
+                        || String.Equals(e.UniqueId, targetId.Trim(), StringComparison.OrdinalIgnoreCase));
+                    if (target != null) AddLink(list, source, target, relation, channel.ToString());
+                }
+                return;
+            }
+
+            // Совместимость со старыми моделями: пока в семействе не заполнены ID целей,
+            // первые две нагрузки сопоставляются первым двум каналам.
+            for (int i = 0; i < targets.Count && i < 2; i++)
+                AddLink(list, source, targets[i], relation, (i + 1).ToString());
         }
 
         private static void AddLink(List<Dictionary<string, object>> list, Element source, Element target, string relation, string channel)
